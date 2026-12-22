@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from repo_manager.constants import MERGE_SETTING_FIELDS
+from repo_manager.constants import MANAGED_RULESET_NAME, MERGE_SETTING_FIELDS
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -76,6 +76,34 @@ def merge_settings_from_mapping(values: Mapping[str, bool]) -> MergeSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class PullRequestPolicy:
+    """Desired pull-request protection for the default branch."""
+
+    required: bool
+    required_approving_review_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class PullRequestState:
+    """Effective pull-request protection currently applied to a branch."""
+
+    required: bool
+    required_approving_review_count: int | None
+    managed_ruleset_id: int | None
+    blocking_review_count: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RulesetSummary:
+    """A repository ruleset relevant to pull-request enforcement."""
+
+    ruleset_id: int
+    name: str
+    enforcement: str
+    rules: tuple[dict[str, object], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Repository:
     """A GitHub repository and the settings relevant to this tool."""
 
@@ -83,6 +111,7 @@ class Repository:
     name: str
     archived: bool
     disabled: bool
+    default_branch: str | None
     settings: MergeSettings | None
 
     @property
@@ -95,8 +124,8 @@ class SettingChange:
     """A single field-level change."""
 
     field: str
-    current: bool
-    desired: bool
+    current: bool | int | None
+    desired: bool | int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,3 +136,28 @@ class RepoPlan:
     action: str
     changes: tuple[SettingChange, ...]
     reason: str | None = None
+    merge_patch: Mapping[str, bool] | None = None
+    pull_request: PullRequestPolicy | None = None
+
+
+def managed_ruleset_payload(policy: PullRequestPolicy) -> dict[str, object]:
+    """Return the repository ruleset that enforces the configured pull-request policy."""
+    return {
+        "name": MANAGED_RULESET_NAME,
+        "target": "branch",
+        "enforcement": "active" if policy.required else "disabled",
+        "bypass_actors": [],
+        "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+        "rules": [
+            {
+                "type": "pull_request",
+                "parameters": {
+                    "dismiss_stale_reviews_on_push": False,
+                    "require_code_owner_review": False,
+                    "require_last_push_approval": False,
+                    "required_approving_review_count": policy.required_approving_review_count,
+                    "required_review_thread_resolution": False,
+                },
+            }
+        ],
+    }

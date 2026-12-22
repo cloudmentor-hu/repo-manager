@@ -128,6 +128,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         client,
         org=org,
         desired=config.merge,
+        pull_request=config.pull_request,
         repo_filters=repo_filters,
         exclude=config.exclude,
         include_archived=include_archived,

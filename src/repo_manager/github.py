@@ -13,7 +13,9 @@ from repo_manager.constants import (
     GITHUB_API_VERSION,
     HTTP_ERROR_MIN,
     HTTP_FORBIDDEN,
+    HTTP_NOT_FOUND,
     HTTP_TOO_MANY_REQUESTS,
+    MANAGED_RULESET_NAME,
     MAX_PAGES,
     MAX_RATE_LIMIT_RETRIES,
     MAX_RATE_LIMIT_SLEEP_SECONDS,
@@ -22,9 +24,21 @@ from repo_manager.constants import (
 )
 from repo_manager.errors import GitHubAPIError, TransportError
 from repo_manager.http import HttpResponse, HttpTransport, parse_next_link
-from repo_manager.models import MergeSettings, Repository
+from repo_manager.models import (
+    MergeSettings,
+    PullRequestPolicy,
+    PullRequestState,
+    Repository,
+    RulesetSummary,
+    managed_ruleset_payload,
+)
 from repo_manager.redact import redact_text
-from repo_manager.validation import origin_of, validate_org_name, validate_repo_name
+from repo_manager.validation import (
+    origin_of,
+    validate_branch_name,
+    validate_org_name,
+    validate_repo_name,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -106,13 +120,156 @@ class GitHubClient:
             raise GitHubAPIError(msg, status=response.status)
         return _repository_from_detail(payload, owner_name, repo_name)
 
+    def get_pull_request_state(self, owner: str, repo: str, branch: str) -> PullRequestState:
+        """Return the effective pull-request protection for a branch."""
+        owner_name = validate_org_name(owner)
+        repo_name = validate_repo_name(repo)
+        branch_name = validate_branch_name(branch)
+        rules = self._get_branch_rules(owner_name, repo_name, branch_name)
+        classic_count = self._classic_review_count(owner_name, repo_name, branch_name)
+        managed = self._find_managed_ruleset(owner_name, repo_name)
+
+        pull_request_rules = [rule for rule in rules if rule.get("type") == "pull_request"]
+        review_counts = [
+            count
+            for rule in pull_request_rules
+            if (count := _review_count_from_rule(rule)) is not None
+        ]
+        if classic_count is not None:
+            review_counts.append(classic_count)
+
+        required = bool(pull_request_rules) or classic_count is not None
+        effective_count = max(review_counts) if review_counts else (0 if required else None)
+        blocking = None
+        if effective_count is not None and managed is not None:
+            managed_count = _managed_review_count(managed)
+            if managed_count is not None and effective_count > managed_count:
+                blocking = effective_count
+        elif effective_count not in {None, 0} and managed is None and required:
+            blocking = effective_count
+
+        return PullRequestState(
+            required=required,
+            required_approving_review_count=effective_count,
+            managed_ruleset_id=None if managed is None else managed.ruleset_id,
+            blocking_review_count=blocking,
+        )
+
+    def apply_pull_request_policy(
+        self,
+        owner: str,
+        repo: str,
+        policy: PullRequestPolicy,
+    ) -> None:
+        """Create or update the managed ruleset for the configured pull-request policy."""
+        owner_name = validate_org_name(owner)
+        repo_name = validate_repo_name(repo)
+        managed = self._find_managed_ruleset(owner_name, repo_name)
+        payload = managed_ruleset_payload(policy)
+        body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        if managed is None:
+            if not policy.required:
+                return
+            path = f"/repos/{quote(owner_name, safe='')}/{quote(repo_name, safe='')}/rulesets"
+            self._request("POST", self._url(path), body=body)
+            return
+        path = (
+            f"/repos/{quote(owner_name, safe='')}/{quote(repo_name, safe='')}"
+            f"/rulesets/{managed.ruleset_id}"
+        )
+        self._request("PUT", self._url(path), body=body)
+
+    def _get_branch_rules(
+        self,
+        owner: str,
+        repo: str,
+        branch: str,
+    ) -> list[dict[str, Any]]:
+        path = (
+            f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}"
+            f"/rules/branches/{quote(branch, safe='')}"
+        )
+        response = self._request("GET", self._url(path), allow_not_found=True)
+        if response.status == HTTP_NOT_FOUND:
+            return []
+        payload = _parse_json(response)
+        if not isinstance(payload, list):
+            msg = "GitHub branch rules response was not a list."
+            raise GitHubAPIError(msg, status=response.status)
+        return [item for item in payload if isinstance(item, dict)]
+
+    def _classic_review_count(self, owner: str, repo: str, branch: str) -> int | None:
+        path = (
+            f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}"
+            f"/branches/{quote(branch, safe='')}/protection"
+        )
+        response = self._request("GET", self._url(path), allow_not_found=True)
+        if response.status == HTTP_NOT_FOUND:
+            return None
+        payload = _parse_json(response)
+        if not isinstance(payload, dict):
+            return None
+        reviews = payload.get("required_pull_request_reviews")
+        if not isinstance(reviews, dict):
+            return None
+        count = reviews.get("required_approving_review_count")
+        return count if isinstance(count, int) else 0
+
+    def _find_managed_ruleset(self, owner: str, repo: str) -> RulesetSummary | None:
+        path = (
+            f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}"
+            "/rulesets?includes_parents=false&per_page=100"
+        )
+        response = self._request("GET", self._url(path))
+        payload = _parse_json(response)
+        if not isinstance(payload, list):
+            msg = "GitHub ruleset listing returned an unexpected payload."
+            raise GitHubAPIError(msg, status=response.status)
+        for item in payload:
+            if not isinstance(item, dict) or item.get("name") != MANAGED_RULESET_NAME:
+                continue
+            ruleset_id = item.get("id")
+            if not isinstance(ruleset_id, int):
+                continue
+            return self._get_ruleset(owner, repo, ruleset_id)
+        return None
+
+    def _get_ruleset(self, owner: str, repo: str, ruleset_id: int) -> RulesetSummary:
+        path = f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/rulesets/{ruleset_id}"
+        response = self._request("GET", self._url(path))
+        payload = _parse_json(response)
+        if not isinstance(payload, dict):
+            msg = "GitHub ruleset response was not an object."
+            raise GitHubAPIError(msg, status=response.status)
+        rules = payload.get("rules")
+        parsed_rules = (
+            tuple(rule for rule in rules if isinstance(rule, dict))
+            if isinstance(rules, list)
+            else ()
+        )
+        name = payload.get("name")
+        enforcement = payload.get("enforcement")
+        return RulesetSummary(
+            ruleset_id=ruleset_id,
+            name=name if isinstance(name, str) else MANAGED_RULESET_NAME,
+            enforcement=enforcement if isinstance(enforcement, str) else "disabled",
+            rules=parsed_rules,
+        )
+
     def _url(self, path: str) -> str:
         if not path.startswith("/"):
             msg = "API path must be absolute."
             raise TransportError(msg)
         return urljoin(self._api_base_url + "/", path.lstrip("/"))
 
-    def _request(self, method: str, url: str, *, body: bytes | None = None) -> HttpResponse:
+    def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        body: bytes | None = None,
+        allow_not_found: bool = False,
+    ) -> HttpResponse:
         headers = {
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self._token}",
@@ -144,6 +301,8 @@ class GitHubClient:
                 time.sleep(delay)
                 attempt += 1
                 continue
+            if allow_not_found and response.status == HTTP_NOT_FOUND:
+                return response
             if response.status >= HTTP_ERROR_MIN:
                 raise GitHubAPIError(
                     _error_message(response, self._token),
@@ -208,6 +367,7 @@ def _repository_from_list_item(item: object, org: str) -> Repository:
         name=repo_name,
         archived=bool(item.get("archived", False)),
         disabled=bool(item.get("disabled", False)),
+        default_branch=_default_branch(item),
         settings=_settings_from_payload(item),
     )
 
@@ -228,6 +388,7 @@ def _repository_from_detail(payload: Mapping[str, Any], owner: str, repo: str) -
         name=repo_name,
         archived=bool(payload.get("archived", False)),
         disabled=bool(payload.get("disabled", False)),
+        default_branch=_default_branch(payload),
         settings=settings,
     )
 
@@ -239,6 +400,30 @@ def _owner_login(payload: Mapping[str, Any], fallback: str) -> str:
         if isinstance(login, str):
             return validate_org_name(login)
     return fallback
+
+
+def _default_branch(payload: Mapping[str, Any]) -> str | None:
+    value = payload.get("default_branch")
+    if not isinstance(value, str) or not value:
+        return None
+    return validate_branch_name(value)
+
+
+def _review_count_from_rule(rule: Mapping[str, Any]) -> int | None:
+    parameters = rule.get("parameters")
+    if not isinstance(parameters, dict):
+        return 0
+    count = parameters.get("required_approving_review_count")
+    return count if isinstance(count, int) else 0
+
+
+def _managed_review_count(ruleset: RulesetSummary) -> int | None:
+    if ruleset.enforcement != "active":
+        return None
+    for rule in ruleset.rules:
+        if rule.get("type") == "pull_request":
+            return _review_count_from_rule(rule)
+    return None
 
 
 def _settings_from_payload(payload: Mapping[str, Any]) -> MergeSettings | None:

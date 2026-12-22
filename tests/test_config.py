@@ -37,6 +37,7 @@ def _valid_payload() -> dict[str, object]:
 def test_load_valid_config(tmp_path: Path) -> None:
     config = load_config(_write_config(tmp_path / "repo-manager.json", _valid_payload()))
     assert config.organization == "cloudmentor-hu"
+    assert config.merge is not None
     assert config.merge.values["allow_squash_merge"] is True
     assert config.merge.values["delete_branch_on_merge"] is True
 
@@ -45,6 +46,7 @@ def test_partial_merge_settings_are_allowed(tmp_path: Path) -> None:
     payload = _valid_payload()
     payload["settings"] = {"merge": {"delete_branch_on_merge": True}}
     config = load_config(_write_config(tmp_path / "repo-manager.json", payload))
+    assert config.merge is not None
     assert config.merge.values == {"delete_branch_on_merge": True}
 
 
@@ -100,3 +102,22 @@ def test_string_booleans_are_rejected(tmp_path: Path) -> None:
 def test_resolve_config_path_prefers_explicit_argument(tmp_path: Path) -> None:
     explicit = tmp_path / "custom.json"
     assert resolve_config_path(str(explicit), cwd=tmp_path) == explicit
+
+
+def test_pull_request_policy_is_loaded(tmp_path: Path) -> None:
+    payload = _valid_payload()
+    payload["settings"] = {"pull_request": {"required": True, "required_approving_review_count": 0}}
+    config = load_config(_write_config(tmp_path / "repo-manager.json", payload))
+    assert config.merge is None
+    assert config.pull_request is not None
+    assert config.pull_request.required is True
+    assert config.pull_request.required_approving_review_count == 0
+
+
+def test_review_count_out_of_range_is_rejected(tmp_path: Path) -> None:
+    payload = _valid_payload()
+    payload["settings"] = {
+        "pull_request": {"required": True, "required_approving_review_count": 11}
+    }
+    with pytest.raises(UsageError, match="between 0 and 10"):
+        load_config(_write_config(tmp_path / "repo-manager.json", payload))

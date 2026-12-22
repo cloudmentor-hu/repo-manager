@@ -68,6 +68,10 @@ Példa:
       "allow_merge_commit": false,
       "allow_rebase_merge": false,
       "delete_branch_on_merge": true
+    },
+    "pull_request": {
+      "required": true,
+      "required_approving_review_count": 0
     }
   }
 }
@@ -79,6 +83,11 @@ Csak a `settings.merge` alatt megadott kulcsok érvényesülnek. A kihagyott kul
 - `allow_merge_commit`: merge commit engedélyezése
 - `allow_rebase_merge`: rebase merge engedélyezése
 - `delete_branch_on_merge`: **Automatically delete head branches**
+
+A `settings.pull_request` a default branch-et a `repo-manager` nevű repository rulesettel védi:
+
+- `required`: a merge előtt kötelező a pull request
+- `required_approving_review_count`: a kötelező review-k száma; `0` esetén a PR kötelező, de approve nem kell
 
 A `selection.repositories` a felsorolt nevekre szűkít. Üres lista esetén az organization minden repository-ja bekerül. A `selection.exclude` kihagyja a megadott repository-kat.
 

@@ -47,7 +47,8 @@ Use a fine-grained token limited to the target organization and the minimum repo
 
 - Desired repository settings are loaded from a JSON file.
 - Configuration files are size-limited and must be UTF-8 JSON objects.
-- Unknown keys, duplicate keys, and non-boolean setting values are rejected.
+- Unknown keys, duplicate keys, and invalid setting values are rejected.
+- Pull-request protection is applied through a dedicated managed ruleset and does not rewrite unrelated rulesets.
 - Tokens and other secrets are forbidden in the configuration file.
 
 ### Input validation

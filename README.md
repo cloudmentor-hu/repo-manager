@@ -68,6 +68,10 @@ Example:
       "allow_merge_commit": false,
       "allow_rebase_merge": false,
       "delete_branch_on_merge": true
+    },
+    "pull_request": {
+      "required": true,
+      "required_approving_review_count": 0
     }
   }
 }
@@ -79,6 +83,11 @@ Only keys present under `settings.merge` are applied. Omitted keys stay unchange
 - `allow_merge_commit`: allow merge commits
 - `allow_rebase_merge`: allow rebase merge
 - `delete_branch_on_merge`: **Automatically delete head branches**
+
+`settings.pull_request` protects the default branch with a managed repository ruleset named `repo-manager`:
+
+- `required`: require a pull request before merging
+- `required_approving_review_count`: number of required reviewers; `0` means a pull request is required, but no approval is required
 
 `selection.repositories` limits the run to the listed names. An empty list means every repository in the organization. `selection.exclude` skips named repositories.
 

@@ -14,12 +14,14 @@ from repo_manager.constants import (
     DEFAULT_API_BASE_URL,
     DEFAULT_CONFIG_FILENAME,
     DEFAULT_TIMEOUT_SECONDS,
+    MAX_APPROVING_REVIEW_COUNT,
     MAX_CONFIG_BYTES,
     MERGE_METHOD_FIELDS,
     MERGE_SETTING_FIELDS,
+    MIN_APPROVING_REVIEW_COUNT,
 )
 from repo_manager.errors import UsageError
-from repo_manager.models import MergeSettingsPatch
+from repo_manager.models import MergeSettingsPatch, PullRequestPolicy
 from repo_manager.validation import (
     validate_api_base_url,
     validate_org_name,
@@ -30,7 +32,8 @@ from repo_manager.validation import (
 _TOP_LEVEL_KEYS = frozenset({"github", "selection", "settings"})
 _GITHUB_KEYS = frozenset({"organization", "api_url", "timeout_seconds"})
 _SELECTION_KEYS = frozenset({"include_archived", "repositories", "exclude"})
-_SETTINGS_KEYS = frozenset({"merge"})
+_SETTINGS_KEYS = frozenset({"merge", "pull_request"})
+_PULL_REQUEST_KEYS = frozenset({"required", "required_approving_review_count"})
 _FORBIDDEN_KEYS = frozenset(
     {
         "token",
@@ -54,7 +57,8 @@ class AppConfig:
     include_archived: bool
     repositories: tuple[str, ...]
     exclude: tuple[str, ...]
-    merge: MergeSettingsPatch
+    merge: MergeSettingsPatch | None
+    pull_request: PullRequestPolicy | None
     source: Path
 
 
@@ -102,12 +106,18 @@ def load_config(path: Path) -> AppConfig:
     github = _require_object(payload, "github", required=False)
     selection = _require_object(payload, "selection", required=False)
     settings = _require_object(payload, "settings", required=True)
-    merge = _require_object(settings, "merge", required=True)
+    merge = _require_object(settings, "merge", required=False)
+    pull_request = _require_object(settings, "pull_request", required=False)
 
     _reject_unknown_keys(github, _GITHUB_KEYS, "github")
     _reject_unknown_keys(selection, _SELECTION_KEYS, "selection")
     _reject_unknown_keys(settings, _SETTINGS_KEYS, "settings")
     _reject_unknown_keys(merge, frozenset(MERGE_SETTING_FIELDS), "settings.merge")
+    _reject_unknown_keys(pull_request, _PULL_REQUEST_KEYS, "settings.pull_request")
+
+    if not merge and not pull_request:
+        msg = "settings must contain merge and/or pull_request."
+        raise UsageError(msg)
 
     organization = _optional_org(github.get("organization"))
     api_url = validate_api_base_url(_optional_str(github.get("api_url"), DEFAULT_API_BASE_URL))
@@ -117,7 +127,8 @@ def load_config(path: Path) -> AppConfig:
     include_archived = _optional_bool(selection.get("include_archived"), default=False)
     repositories = _repo_list(selection.get("repositories"), field="selection.repositories")
     exclude = _repo_list(selection.get("exclude"), field="selection.exclude")
-    merge_patch = _merge_patch(merge)
+    merge_patch = _merge_patch(merge) if merge else None
+    pull_request_policy = _pull_request_policy(pull_request) if pull_request else None
 
     return AppConfig(
         organization=organization,
@@ -127,6 +138,7 @@ def load_config(path: Path) -> AppConfig:
         repositories=repositories,
         exclude=exclude,
         merge=merge_patch,
+        pull_request=pull_request_policy,
         source=resolved,
     )
 
@@ -253,3 +265,31 @@ def _merge_patch(payload: Mapping[str, Any]) -> MergeSettingsPatch:
         msg = "settings.merge must leave at least one merge method enabled."
         raise UsageError(msg)
     return MergeSettingsPatch(values=values)
+
+
+def _pull_request_policy(payload: Mapping[str, Any]) -> PullRequestPolicy:
+    if "required" not in payload:
+        msg = "settings.pull_request.required is required."
+        raise UsageError(msg)
+    required = payload["required"]
+    if not isinstance(required, bool):
+        msg = "settings.pull_request.required must be a JSON boolean."
+        raise UsageError(msg)
+
+    count_value = payload.get("required_approving_review_count", 0)
+    if isinstance(count_value, bool) or not isinstance(count_value, int):
+        msg = "settings.pull_request.required_approving_review_count must be an integer."
+        raise UsageError(msg)
+    if not (MIN_APPROVING_REVIEW_COUNT <= count_value <= MAX_APPROVING_REVIEW_COUNT):
+        msg = (
+            "settings.pull_request.required_approving_review_count must be between "
+            f"{MIN_APPROVING_REVIEW_COUNT} and {MAX_APPROVING_REVIEW_COUNT}."
+        )
+        raise UsageError(msg)
+    if not required and count_value != 0:
+        msg = (
+            "settings.pull_request.required_approving_review_count must be 0 "
+            "when pull requests are not required."
+        )
+        raise UsageError(msg)
+    return PullRequestPolicy(required=required, required_approving_review_count=count_value)

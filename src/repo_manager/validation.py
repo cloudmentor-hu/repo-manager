@@ -8,8 +8,10 @@ from urllib.parse import urlparse
 
 from repo_manager.constants import (
     DEFAULT_API_BASE_URL,
+    MAX_BRANCH_NAME_LENGTH,
     MAX_TCP_PORT,
     MAX_TIMEOUT_SECONDS,
+    MIN_PRINTABLE_ORD,
     MIN_TCP_PORT,
 )
 from repo_manager.errors import UsageError
@@ -46,6 +48,25 @@ def validate_repo_name(value: str) -> str:
         )
         raise UsageError(msg)
     return repo
+
+
+def validate_branch_name(value: str) -> str:
+    """Validate a Git branch name before it is placed in an API path."""
+    branch = value.strip()
+    if (
+        not branch
+        or len(branch) > MAX_BRANCH_NAME_LENGTH
+        or branch.startswith("/")
+        or branch.endswith("/")
+        or ".." in branch
+        or any(
+            ord(char) < MIN_PRINTABLE_ORD or char in {" ", "~", "^", ":", "?", "*", "[", "\\"}
+            for char in branch
+        )
+    ):
+        msg = "Branch name is missing or contains unsafe characters."
+        raise UsageError(msg)
+    return branch
 
 
 def validate_token(value: str) -> str:
