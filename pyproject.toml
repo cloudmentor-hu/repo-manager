@@ -1,0 +1,113 @@
+[project]
+name = "repo-manager"
+version = "0.1.0"
+description = "Secure CLI tools for managing GitHub organization repositories."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Cloud Mentor", email = "tibor.kiss@cloudmentor.hu" }
+]
+requires-python = ">=3.13"
+dependencies = []
+keywords = ["github", "cli", "repositories", "organization"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Version Control :: Git",
+    "Typing :: Typed",
+]
+
+[project.scripts]
+repo-manager = "repo_manager.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/cloudmentor-hu/repo-manager"
+Repository = "https://github.com/cloudmentor-hu/repo-manager"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4",
+    "ruff>=0.17",
+    "ty>=1.5",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.9,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv]
+required-version = ">=0.12.0"
+package = true
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "W",
+    "I",
+    "N",
+    "UP",
+    "B",
+    "S",
+    "A",
+    "C4",
+    "DTZ",
+    "T10",
+    "EM",
+    "ISC",
+    "ICN",
+    "G",
+    "PIE",
+    "PT",
+    "Q",
+    "RSE",
+    "RET",
+    "SLF",
+    "SIM",
+    "TID",
+    "TC",
+    "ARG",
+    "PTH",
+    "ERA",
+    "PL",
+    "TRY",
+    "FLY",
+    "PERF",
+    "RUF",
+]
+ignore = [
+    "PLR0913",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "PLR2004", "SLF001"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["repo_manager"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-q", "--strict-markers", "--strict-config"]
+pythonpath = ["src", "."]
+
+[tool.ty.src]
+include = ["src", "tests"]
